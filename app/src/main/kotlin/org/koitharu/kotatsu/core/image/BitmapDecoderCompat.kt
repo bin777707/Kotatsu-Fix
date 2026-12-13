@@ -90,7 +90,7 @@ object BitmapDecoderCompat {
 
 	private fun decodeAvif(bytes: ByteBuffer): Bitmap {
 		val info = Info()
-		if (!AvifDecoder.getInfo(bytes, bytes.remaining(), info)) {
+		if (!AvifDecoder.getInfo(bytes.duplicate(), bytes.remaining(), info)) {
 			throw ImageDecodeException(
 				null,
 				FORMAT_AVIF,
@@ -99,7 +99,7 @@ object BitmapDecoderCompat {
 		}
 		val config = if (info.depth == 8 || info.alphaPresent) Bitmap.Config.ARGB_8888 else Bitmap.Config.RGB_565
 		val bitmap = createBitmap(info.width, info.height, config)
-		if (!AvifDecoder.decode(bytes, bytes.remaining(), bitmap)) {
+		if (!AvifDecoder.decode(bytes.duplicate(), bytes.remaining(), bitmap, 0)) {
 			bitmap.recycle()
 			throw ImageDecodeException(null, FORMAT_AVIF)
 		}

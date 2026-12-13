@@ -89,8 +89,29 @@ sealed class LocalMangaOutput(
 
 						!onlyIfExists -> when (format) {
 							DownloadFormat.AUTOMATIC -> null
-							DownloadFormat.SINGLE_CBZ -> LocalMangaZipOutput(zip, manga)
-							DownloadFormat.MULTIPLE_CBZ -> LocalMangaDirOutput(dir, manga)
+							DownloadFormat.SINGLE_CBZ -> {
+								if (!reserveZipOutput(zip)) {
+									continue
+								}
+								try {
+									LocalMangaZipOutput(zip, manga)
+								} catch (e: Throwable) {
+									File(zip.path + SUFFIX_TMP).delete()
+									throw e
+								}
+							}
+
+							DownloadFormat.MULTIPLE_CBZ -> {
+								if (!reserveDirectory(dir)) {
+									continue
+								}
+								try {
+									LocalMangaDirOutput(dir, manga)
+								} catch (e: Throwable) {
+									dir.delete()
+									throw e
+								}
+							}
 						}
 
 						else -> null
@@ -107,5 +128,14 @@ sealed class LocalMangaOutput(
 			}.getOrNull() ?: return false
 			return info.id == manga.id
 		}
+
+		internal fun reserveZipOutput(file: File): Boolean {
+			if (file.exists()) {
+				return false
+			}
+			return File(file.path + SUFFIX_TMP).createNewFile()
+		}
+
+		internal fun reserveDirectory(dir: File): Boolean = dir.mkdir()
 	}
 }
