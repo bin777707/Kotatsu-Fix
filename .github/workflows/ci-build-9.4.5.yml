@@ -1,0 +1,33 @@
+name: Build 9.4.5
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - ci/build-9.4.5
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+      - name: Install Android SDK packages
+        run: sdkmanager "platforms;android-36" "build-tools;35.0.0"
+      - name: Build and test
+        run: ./gradlew --no-parallel --max-workers=1 testDebugUnitTest assembleRelease
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kotatsu-9.4.5-release-apk
+          path: app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
+          retention-days: 7

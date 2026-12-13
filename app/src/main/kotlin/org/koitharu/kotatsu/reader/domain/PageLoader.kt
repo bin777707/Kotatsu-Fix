@@ -5,8 +5,6 @@ import android.graphics.Rect
 import android.net.Uri
 import androidx.annotation.AnyThread
 import androidx.annotation.CheckResult
-import androidx.collection.LongSparseArray
-import androidx.collection.set
 import androidx.core.net.toFile
 import androidx.core.net.toUri
 import coil3.BitmapImage
@@ -67,6 +65,7 @@ import org.koitharu.kotatsu.core.util.progress.ProgressDeferred
 import org.koitharu.kotatsu.download.ui.worker.DownloadSlowdownDispatcher
 import org.koitharu.kotatsu.local.data.LocalStorageCache
 import org.koitharu.kotatsu.local.data.PageCache
+import org.koitharu.kotatsu.local.data.pageCacheKey
 import org.koitharu.kotatsu.parsers.model.MangaPage
 import org.koitharu.kotatsu.parsers.model.MangaSource
 import org.koitharu.kotatsu.parsers.util.requireBody
@@ -95,7 +94,7 @@ class PageLoader @Inject constructor(
 
 	val loaderScope = lifecycle.lifecycleScope + InternalErrorHandler() + Dispatchers.Default
 
-	private val tasks = LongSparseArray<ProgressDeferred<Uri, Float>>()
+	private val tasks = HashMap<PageTaskKey, ProgressDeferred<Uri, Float>>()
 	private val semaphore = Semaphore(3)
 	private val convertLock = Mutex()
 	private val prefetchLock = Mutex()
@@ -118,10 +117,11 @@ class PageLoader @Inject constructor(
 	fun prefetch(pages: List<ReaderPage>) = loaderScope.launch {
 		prefetchLock.withLock {
 			for (page in pages.asReversed()) {
-				if (tasks.containsKey(page.id)) {
+				val mangaPage = page.toMangaPage()
+				if (synchronized(tasks) { mangaPage.taskKey() in tasks }) {
 					continue
 				}
-				prefetchQueue.offerFirst(page.toMangaPage())
+				prefetchQueue.offerFirst(mangaPage)
 				if (prefetchQueue.size > prefetchQueueLimit) {
 					prefetchQueue.pollLast()
 				}
@@ -168,17 +168,23 @@ class PageLoader @Inject constructor(
 	}
 
 	fun loadPageAsync(page: MangaPage, force: Boolean): ProgressDeferred<Uri, Float> {
-		var task = tasks[page.id]?.takeIf { it.isValid() }
-		if (force) {
-			task?.cancel()
-		} else if (task?.isCancelled == false) {
-			return task
+		val key = page.taskKey()
+		val existing = synchronized(tasks) { tasks[key] }
+		if (!force && existing?.isCancelled == false && existing.isValid()) {
+			return existing
 		}
-		task = loadPageAsyncImpl(page, skipCache = force, isPrefetch = false)
-		synchronized(tasks) {
-			tasks[page.id] = task
+		return synchronized(tasks) {
+			val current = tasks[key]
+			if (!force && current?.isCancelled == false && current.isValid()) {
+				return@synchronized current
+			}
+			if (force) {
+				current?.cancel()
+			}
+			loadPageAsyncImpl(page, skipCache = force, isPrefetch = false).also {
+				tasks[key] = it
+			}
 		}
-		return task
 	}
 
 	suspend fun loadPage(page: MangaPage, force: Boolean): Uri {
@@ -188,6 +194,7 @@ class PageLoader @Inject constructor(
 	@CheckResult
 	suspend fun convertBimap(uri: Uri): Uri = convertLock.withLock {
 		if (uri.isZipUri()) {
+			cache.get(uri.toString())?.let { return@withLock it.toUri() }
 			runInterruptible(Dispatchers.IO) {
 				ZipFile(uri.schemeSpecificPart).use { zip ->
 					val entry = zip.getEntry(uri.fragment)
@@ -222,7 +229,9 @@ class PageLoader @Inject constructor(
 	}
 
 	suspend fun invalidate(clearCache: Boolean) {
-		tasks.clear()
+		synchronized(tasks) {
+			tasks.clear()
+		}
 		loaderScope.cancelChildrenAndJoin()
 		if (clearCache) {
 			cache.clear()
@@ -234,7 +243,7 @@ class PageLoader @Inject constructor(
 			while (prefetchQueue.isNotEmpty()) {
 				val page = prefetchQueue.pollFirst() ?: return@launch
 				synchronized(tasks) {
-					tasks[page.id] = loadPageAsyncImpl(page, skipCache = false, isPrefetch = true)
+					tasks[page.taskKey()] = loadPageAsyncImpl(page, skipCache = false, isPrefetch = true)
 				}
 			}
 		}
@@ -282,8 +291,9 @@ class PageLoader @Inject constructor(
 	): Uri = semaphore.withPermit {
 		val pageUrl = getPageUrl(page)
 		check(pageUrl.isNotBlank()) { "Cannot obtain full image url for $page" }
+		val cacheKey = page.pageCacheKey(pageUrl)
 		if (!skipCache) {
-			cache.get(pageUrl)?.let { return it.toUri() }
+			cache.get(cacheKey)?.let { return it.toUri() }
 		}
 		val uri = pageUrl.toUri()
 		return when {
@@ -301,7 +311,7 @@ class PageLoader @Inject constructor(
 				val request = createPageRequest(pageUrl, page.source)
 				imageProxyInterceptor.interceptPageRequest(request, okHttp).ensureSuccess().use { response ->
 					response.requireBody().withProgress(progress).use {
-						cache.set(pageUrl, it.source(), it.contentType()?.toMimeType())
+						cache.set(cacheKey, it.source(), it.contentType()?.toMimeType())
 					}
 				}.toUri()
 			}
@@ -323,6 +333,14 @@ class PageLoader @Inject constructor(
 			uri.exists() && uri.isTargetNotEmpty()
 		}?.getOrDefault(false) != false
 	}
+
+	private fun MangaPage.taskKey() = PageTaskKey(source.name, id, url)
+
+	private data class PageTaskKey(
+		val source: String,
+		val id: Long,
+		val url: String,
+	)
 
 	private class InternalErrorHandler : AbstractCoroutineContextElement(CoroutineExceptionHandler),
 		CoroutineExceptionHandler {
