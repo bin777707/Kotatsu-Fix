@@ -1,6 +1,7 @@
 name: Build 9.4.5
 
 on:
+  workflow_dispatch:
   push:
     branches:
       - ci/build-9.4.5
