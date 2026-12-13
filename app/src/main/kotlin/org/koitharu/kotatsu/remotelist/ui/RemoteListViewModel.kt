@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
@@ -74,6 +75,8 @@ open class RemoteListViewModel @Inject constructor(
 	private val listError = MutableStateFlow<Throwable?>(null)
 	private var loadingJob: Job? = null
 	private var randomJob: Job? = null
+	@Volatile
+	private var loadedFilter: FilterCoordinator.Snapshot? = null
 
 	override val content = combine(
 		mangaList.map { it?.skipNsfwIfNeeded() },
@@ -107,10 +110,10 @@ open class RemoteListViewModel @Inject constructor(
 
 	init {
 		filterCoordinator.observe()
+			.distinctUntilChanged()
 			.debounce(FILTER_MIN_INTERVAL)
 			.onEach { filterState ->
 				loadingJob?.cancelAndJoin()
-				mangaList.value = null
 				loadList(filterState, false)
 			}.catch { error ->
 				listError.value = error
@@ -131,12 +134,14 @@ open class RemoteListViewModel @Inject constructor(
 	}
 
 	override fun onRetry() {
-		loadList(filterCoordinator.snapshot(), append = !mangaList.value.isNullOrEmpty())
+		val filter = filterCoordinator.snapshot()
+		loadList(filter, append = loadedFilter == filter && !mangaList.value.isNullOrEmpty())
 	}
 
 	fun loadNextPage() {
-		if (hasNextPage.value && listError.value == null) {
-			loadList(filterCoordinator.snapshot(), append = true)
+		val filter = filterCoordinator.snapshot()
+		if (loadedFilter == filter && hasNextPage.value && listError.value == null) {
+			loadList(filter, append = true)
 		}
 	}
 
@@ -147,21 +152,26 @@ open class RemoteListViewModel @Inject constructor(
 		return launchLoadingJob(Dispatchers.Default) {
 			try {
 				listError.value = null
+				val isSameFilter = loadedFilter == filterState
+				if (!isSameFilter) {
+					hasNextPage.value = false
+				}
 				val list = repository.getList(
 					offset = if (append) mangaList.value.sizeOrZero() else 0,
 					order = filterState.sortOrder,
 					filter = filterState.listFilter,
 				)
-				val prevList = mangaList.value.orEmpty()
+				val prevList = if (isSameFilter) mangaList.value.orEmpty() else emptyList()
 				if (!append) {
 					mangaList.value = list.distinctById()
 				} else if (list.isNotEmpty()) {
 					mangaList.value = (prevList + list).distinctById()
 				}
+				loadedFilter = filterState
 				hasNextPage.value = if (append) {
 					prevList != mangaList.value
 				} else {
-					list.size > prevList.size || hasNextPage.value
+					list.size > prevList.size || isSameFilter && hasNextPage.value
 				}
 			} catch (e: CancellationException) {
 				throw e

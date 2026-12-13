@@ -2,7 +2,6 @@ package org.koitharu.kotatsu.core.image
 
 import android.graphics.Bitmap
 import androidx.core.graphics.createBitmap
-import androidx.core.graphics.scale
 import coil3.ImageLoader
 import coil3.asImage
 import coil3.decode.DecodeResult
@@ -26,51 +25,39 @@ class AvifImageDecoder(
 
 	override suspend fun decode(): DecodeResult = runInterruptible {
 		val bytes = source.source().readByteBuffer()
-		val decoder = AvifDecoder.create(bytes) ?: throw ImageDecodeException(
-			uri = source.fileOrNull()?.toString(),
-			format = "avif",
-			message = "Requested to decode byte buffer which cannot be handled by AvifDecoder",
-		)
-		try {
-			val config = if (decoder.depth == 8 || decoder.alphaPresent) {
-				Bitmap.Config.ARGB_8888
-			} else {
-				Bitmap.Config.RGB_565
-			}
-			val bitmap = createBitmap(decoder.width, decoder.height, config)
-			val result = decoder.nextFrame(bitmap)
-			if (result != 0) {
-				bitmap.recycle()
-				throw ImageDecodeException(
-					uri = source.fileOrNull()?.toString(),
-					format = "avif",
-					message = AvifDecoder.resultToString(result),
-				)
-			}
-			// downscaling
-			val (dstWidth, dstHeight) = DecodeUtils.computeDstSize(
-				srcWidth = bitmap.width,
-				srcHeight = bitmap.height,
-				targetSize = options.size,
-				scale = options.scale,
-				maxSize = options.maxBitmapSize,
+		val info = AvifDecoder.Info()
+		if (!AvifDecoder.getInfo(bytes.duplicate(), bytes.remaining(), info)) {
+			throw ImageDecodeException(
+				uri = source.fileOrNull()?.toString(),
+				format = "avif",
+				message = "Requested to decode byte buffer which cannot be handled by AvifDecoder",
 			)
-			if (dstWidth < bitmap.width || dstHeight < bitmap.height) {
-				val scaled = bitmap.scale(dstWidth, dstHeight)
-				bitmap.recycle()
-				DecodeResult(
-					image = scaled.asImage(),
-					isSampled = true,
-				)
-			} else {
-				DecodeResult(
-					image = bitmap.asImage(),
-					isSampled = false,
-				)
-			}
-		} finally {
-			decoder.release()
 		}
+		val (dstWidth, dstHeight) = DecodeUtils.computeDstSize(
+			srcWidth = info.width,
+			srcHeight = info.height,
+			targetSize = options.size,
+			scale = options.scale,
+			maxSize = options.maxBitmapSize,
+		)
+		val config = if (info.depth == 8 || info.alphaPresent) {
+			Bitmap.Config.ARGB_8888
+		} else {
+			Bitmap.Config.RGB_565
+		}
+		val bitmap = createBitmap(dstWidth, dstHeight, config)
+		if (!AvifDecoder.decode(bytes.duplicate(), bytes.remaining(), bitmap, 0)) {
+			bitmap.recycle()
+			throw ImageDecodeException(
+				uri = source.fileOrNull()?.toString(),
+				format = "avif",
+				message = "Failed to decode AVIF image",
+			)
+		}
+		DecodeResult(
+			image = bitmap.asImage(),
+			isSampled = dstWidth < info.width || dstHeight < info.height,
+		)
 	}
 
 	class Factory : Decoder.Factory {

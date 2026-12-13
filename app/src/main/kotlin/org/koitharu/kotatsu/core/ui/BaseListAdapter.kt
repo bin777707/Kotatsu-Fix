@@ -17,6 +17,7 @@ import org.koitharu.kotatsu.list.ui.ListModelDiffCallback
 import org.koitharu.kotatsu.list.ui.adapter.ListItemType
 import org.koitharu.kotatsu.list.ui.model.ListHeader
 import org.koitharu.kotatsu.list.ui.model.ListModel
+import org.koitharu.kotatsu.list.ui.model.LoadingState
 import kotlin.coroutines.suspendCoroutine
 
 open class BaseListAdapter<T : ListModel> : AsyncListDifferDelegationAdapter<T>(
@@ -25,7 +26,16 @@ open class BaseListAdapter<T : ListModel> : AsyncListDifferDelegationAdapter<T>(
 		.build(),
 ), FlowCollector<List<T>?> {
 
+	init {
+		stateRestorationPolicy = StateRestorationPolicy.PREVENT
+	}
+
 	override suspend fun emit(value: List<T>?) = suspendCoroutine { cont ->
+		stateRestorationPolicy = if (value.isNullOrEmpty() || value.all { it === LoadingState }) {
+			StateRestorationPolicy.PREVENT
+		} else {
+			StateRestorationPolicy.ALLOW
+		}
 		setItems(value.orEmpty(), ContinuationResumeRunnable(cont))
 	}
 
