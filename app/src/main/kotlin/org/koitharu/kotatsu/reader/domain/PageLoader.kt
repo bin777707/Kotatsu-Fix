@@ -96,7 +96,7 @@ class PageLoader @Inject constructor(
 
 	private val tasks = HashMap<PageTaskKey, ProgressDeferred<Uri, Float>>()
 	private val semaphore = Semaphore(3)
-	private val convertLock = Mutex()
+	private val convertSemaphore = Semaphore(if (isLowRam()) 1 else 2)
 	private val prefetchLock = Mutex()
 
 	@Volatile
@@ -192,7 +192,7 @@ class PageLoader @Inject constructor(
 	}
 
 	@CheckResult
-	suspend fun convertBimap(uri: Uri): Uri = convertLock.withLock {
+	suspend fun convertBimap(uri: Uri): Uri = convertSemaphore.withPermit {
 		if (uri.isZipUri()) {
 			cache.get(uri.toString())?.let { return@withLock it.toUri() }
 			runInterruptible(Dispatchers.IO) {
