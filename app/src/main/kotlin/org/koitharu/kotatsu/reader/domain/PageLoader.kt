@@ -194,7 +194,7 @@ class PageLoader @Inject constructor(
 	@CheckResult
 	suspend fun convertBimap(uri: Uri): Uri = convertSemaphore.withPermit {
 		if (uri.isZipUri()) {
-			cache.get(uri.toString())?.let { return@withLock it.toUri() }
+			cache.get(uri.toString())?.let { return@withPermit it.toUri() }
 			runInterruptible(Dispatchers.IO) {
 				ZipFile(uri.schemeSpecificPart).use { zip ->
 					val entry = zip.getEntry(uri.fragment)
