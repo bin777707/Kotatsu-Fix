@@ -1,5 +1,6 @@
 package org.koitharu.kotatsu.local.data.output
 
+import android.system.Os
 import androidx.annotation.WorkerThread
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runInterruptible
@@ -79,8 +80,7 @@ class LocalMangaZipOutput(
 				output.finish()
 			}
 		}
-		rootFile.deleteAwait()
-		output.file.renameTo(rootFile)
+		Os.rename(output.file.absolutePath, rootFile.absolutePath)
 		Unit
 	}
 

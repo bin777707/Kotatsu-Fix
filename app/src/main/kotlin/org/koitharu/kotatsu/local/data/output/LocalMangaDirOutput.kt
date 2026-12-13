@@ -1,5 +1,6 @@
 package org.koitharu.kotatsu.local.data.output
 
+import android.system.Os
 import androidx.core.net.toFile
 import androidx.core.net.toUri
 import kotlinx.coroutines.Dispatchers
@@ -72,8 +73,9 @@ class LocalMangaDirOutput(
 		}
 
 	override suspend fun flushChapter(chapter: MangaChapter): Boolean = mutex.withLock {
-		val output = chaptersOutput.remove(chapter) ?: return@withLock false
+		val output = chaptersOutput[chapter] ?: return@withLock false
 		output.flushAndFinish()
+		chaptersOutput.remove(chapter)
 		flushIndex()
 		true
 	}
@@ -135,7 +137,7 @@ class LocalMangaDirOutput(
 		}
 		if (e == null) {
 			val resFile = File(file.absolutePath.removeSuffix(SUFFIX_TMP))
-			file.renameTo(resFile)
+			Os.rename(file.absolutePath, resFile.absolutePath)
 		} else {
 			file.delete()
 			throw e

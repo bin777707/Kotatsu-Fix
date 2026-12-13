@@ -80,7 +80,6 @@ import org.koitharu.kotatsu.local.data.LocalStorageCache
 import org.koitharu.kotatsu.local.data.LocalStorageChanges
 import org.koitharu.kotatsu.local.data.PageCache
 import org.koitharu.kotatsu.local.data.pageCacheKey
-import org.koitharu.kotatsu.local.data.TempFileFilter
 import org.koitharu.kotatsu.local.data.input.LocalMangaParser
 import org.koitharu.kotatsu.local.data.output.LocalMangaOutput
 import org.koitharu.kotatsu.local.domain.MangaLock
@@ -118,6 +117,7 @@ class DownloadWorker @AssistedInject constructor(
 ) : CoroutineWorker(appContext, params) {
 
 	private val task = DownloadTask(params.inputData)
+	private val tempFiles = DownloadTempFiles()
 	private val notificationFactory = notificationFactoryFactory.create(uuid = params.id, isSilent = task.isSilent)
 	private val notificationManager = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
@@ -211,9 +211,11 @@ class DownloadWorker @AssistedInject constructor(
 				)
 				val coverUrl = mangaDetails.largeCoverUrl.ifNullOrEmpty { mangaDetails.coverUrl }
 				if (!coverUrl.isNullOrEmpty()) {
-					downloadFile(coverUrl, destination, repo.source).let { file ->
+					val file = downloadFile(coverUrl, destination, repo.source)
+					try {
 						output.addCover(file, getMediaType(coverUrl, file))
-						file.deleteAwait()
+					} finally {
+						tempFiles.delete(file)
 					}
 				}
 				val chapters = getChapters(mangaDetails, task)
@@ -235,16 +237,19 @@ class DownloadWorker @AssistedInject constructor(
 								semaphore.withPermit {
 									runFailsafe {
 										val url = repo.getPageUrl(page)
-										val file = cache[page.pageCacheKey(url)]
-											?: downloadFile(url, destination, repo.source)
-										output.addPage(
-											chapter = chapter,
-											file = file,
-											pageNumber = pageIndex,
-											type = getMediaType(url, file),
-										)
-										if (file.extension == "tmp") {
-											file.deleteAwait()
+										val cachedFile = cache[page.pageCacheKey(url)]
+										val file = cachedFile ?: downloadFile(url, destination, repo.source)
+										try {
+											output.addPage(
+												chapter = chapter,
+												file = file,
+												pageNumber = pageIndex,
+												type = getMediaType(url, file),
+											)
+										} finally {
+											if (cachedFile == null) {
+												tempFiles.delete(file)
+											}
 										}
 									}
 									send(pageIndex)
@@ -299,9 +304,7 @@ class DownloadWorker @AssistedInject constructor(
 					applicationContext.unregisterReceiver(pausingReceiver)
 					output?.closeQuietly()
 					output?.cleanup()
-					destination.listFiles(TempFileFilter())?.forEach {
-						it.deleteAwait()
-					}
+					tempFiles.cleanup()
 				}
 			}
 		}
@@ -383,7 +386,7 @@ class DownloadWorker @AssistedInject constructor(
 			val ext = uri.toFileOrNull()?.let {
 				MimeTypes.getNormalizedExtension(it.name)
 			} ?: cr.getType(uri)?.toMimeTypeOrNull()?.let { MimeTypes.getExtension(it) }
-			val file = destination.createTempFile(ext)
+			val file = tempFiles.track(destination.createTempFile(ext))
 			try {
 				cr.openSource(uri).use { input ->
 					file.sink(append = false).buffer().use {
@@ -391,7 +394,7 @@ class DownloadWorker @AssistedInject constructor(
 					}
 				}
 			} catch (e: Exception) {
-				file.delete()
+				tempFiles.delete(file)
 				throw e
 			}
 			return file
@@ -404,15 +407,17 @@ class DownloadWorker @AssistedInject constructor(
 				var file: File? = null
 				try {
 					response.requireBody().use { body ->
-						file = destination.createTempFile(
-							ext = MimeTypes.getExtension(body.contentType()?.toMimeType())
+						file = tempFiles.track(
+							destination.createTempFile(
+								ext = MimeTypes.getExtension(body.contentType()?.toMimeType()),
+							),
 						)
 						file.sink(append = false).buffer().use {
 							it.writeAllCancellable(body.source())
 						}
 					}
 				} catch (e: Exception) {
-					file?.delete()
+					file?.let { tempFiles.delete(it) }
 					throw e
 				}
 				checkNotNull(file)
